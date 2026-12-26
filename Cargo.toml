@@ -1,0 +1,36 @@
+[package]
+name = "my"
+version = "0.1.0"
+edition = "2021"
+description = "my — 可迁移、可搜索、PATH 直调的小工具箱管理器"
+license = "MIT"
+
+[lib]
+name = "my"
+path = "src/lib.rs"
+
+[[bin]]
+name = "my"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+toml = "0.8"
+toml_edit = "0.22"
+walkdir = "2"
+winreg = "0.55"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+# 发布版优化：明显压缩 my.exe 体积（bin 中的 shim 硬链接/兜底复制也因此受益）。
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
