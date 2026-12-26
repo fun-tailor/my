@@ -56,6 +56,9 @@ PATH 直调:  tree …            → bin\tree.exe (shim) → 真身
 - 工具名**可以覆盖系统命令**（如 `tree`）；`my` 不阻止、不检查也不提示，
   `shadow` 仅作预留自述字段，是否填写由工具作者自定。
 - 工具名建议：全小写、无空格、ASCII；中文名可用但 PATH 直调在部分终端有坑。
+  - **只有全英文（纯 ASCII）工具名**参与 `my` 的一级简化调用（唯一前缀 / 自动缩写 / `[package].aliases`）；含中文等非 ASCII 字符的工具名只能全名调用。
+  - 高危工具（如批量删除）可在 `my.toml` 设 `[bin.behavior].simplify = false`，禁用前缀与别名，强制全名调用。
+- `[bin.behavior].simplify = false` 只影响 `my <输入>` 的简化解析；`bin\<tool>.exe` 与 `my run <全名>` 不受影响。
 
 ---
 
@@ -251,6 +254,10 @@ path = "mytool.exe"          # 相对项目根；kind=python 时为 .py
 [package]
 version = "0.1.0"
 category = "misc"            # 可选，须存在于 _meta/categories.toml
+# aliases 用于 `my <别名>` 直接调用（不参与搜索）；keywords 仍只用于搜索。
+# 省略 aliases 时，全英文名按 _ / - / 空格 / 大写边界自动推导缩写（受全局 [resolve].auto_acronym 控制）；
+# 显式写出 aliases 即完全以文件为准，[] 表示禁用自动推导（非法/冲突项静默忽略或告警，不阻断项目）。
+aliases = ["mt", "mytool-docs"]
 
 [bin.env]
 KEY = "value"
@@ -262,7 +269,8 @@ args_prefix = ["--flag"]
 detach = false               # GUI/常驻工具设 true
 reserved = false             # 工具名与 my 保留字冲突时标 true
 shadow = false               # 预留自述字段（my 不检查/不提示）
-priority = 10                # 同名冲突时高者胜出
+priority = 10                # 同名/别名冲突时高者胜出
+simplify = true              # 高危工具设 false：禁用前缀/别名/缩写，强制全名调用
 # mode = "shim"              # 可选: shim | symlink | copy；缺省取全局配置
 
 [bin.python]
@@ -277,7 +285,7 @@ cwd = "."
 # 自由字段，my 不解释
 ```
 
-**keywords** 支持 TOML 分行数组：
+**keywords** 支持 TOML 分行数组，并可用 `my #关键词` 快速搜索：
 
 ```toml
 keywords = [
@@ -288,6 +296,8 @@ keywords = [
 ]
 ```
 
+`my #xxx` 同时兼容分类过滤：`xxx` 可命中 `keywords / name / category / description` 文本，或按分类 id（含祖先）过滤。
+
 ---
 
 ## 9. 冲突与保留字
@@ -296,7 +306,7 @@ my 保留子命令集合：
 
 ```
 sync, init-root, list, search, run, which, path, build, add, remove, link,
-edit, init, init-categories, doctor, contract, backup, help, version,
+edit, init, init-categories, doctor, contract, backup, completion, help, version,
 -h, --help, -V, --version
 ```
 
@@ -307,6 +317,7 @@ edit, init, init-categories, doctor, contract, backup, help, version,
 - 工具名 = `my` → 禁止。
 - 多项目同名 → manifest 按 `priority`（默认 10）胜出；落败者仍可用
   `my run projects/x/<tool>` 全名调用。
+- `[package].aliases` 冲突 → `my sync` 告警，仍按 `priority` 高者生效；别名只用于 `my <别名>` 直接调用，PATH 直调 shim 不参与简化/别名。
 
 ---
 
@@ -380,7 +391,8 @@ path = "noteapp.exe"
 - [ ] 工具名若 ∈ my 保留字，已标 `reserved = true` 并接受 `my run` 调用
 - [ ] 工具名若与系统命令同名，可按需标 `shadow = true`（my 不强制检查）
 - [ ] `my.toml` 的 `category`（若填）存在于 `categories.toml`
-- [ ] `keywords` 填了便于搜索的词（中英混合）
+- [ ] `keywords` 填了便于搜索的词（中英混合）；需要 `my <别名>` 简化调用时按需填 `aliases`
+- [ ] 高危工具已设 `[bin.behavior].simplify = false`（只允许全名调用）
 - [ ] detach 工具：日志落盘、不依赖终端、stdio 不用于输出
 - [ ] Python 工具：入口从任意 cwd 可导入自身资源；runner 设好
 - [ ] 同目录配置（.json/.ini/.dll）放在 exe 旁，**未**用 copy 模式暴露

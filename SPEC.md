@@ -155,6 +155,10 @@ default_mode = "shim"    # shim | symlink | copy
 
 [behavior]
 shim_timeout_ms = 30000  # 超时保护（非 detach 模式）
+
+[resolve]
+# 工具 my.toml 未写 [package].aliases 字段时，是否从全英文工具名自动推导缩写
+auto_acronym = true      # 默认开启；false 时不动态推导（新生成的 my.toml 会写入 aliases = []）
 ```
 
 ### 3.2 `_meta/categories.toml`
@@ -218,13 +222,16 @@ version = "0.1.0"
 description = "增强版 tree：彩色、按大小排序、忽略规则"
 # category 可选，引用 categories.toml 的 id，可含点
 category = "misc"
-# keywords 搜索用
+# keywords 搜索用（也可被 my #关键词 命中）
 keywords = [
   "tree",
   "dir",
   "目录",
   "树",
 ]
+# aliases 直接调用用（不参与搜索）；可自由修改，[] 表示禁用自动推导。
+# 省略该字段时按 config.toml [resolve].auto_acronym 动态推导；非全英文工具名不支持简化/别名。
+aliases = ["t"]
 
 [[bin]]
 name = "tree"
@@ -242,7 +249,8 @@ path = "target/release/tree.exe"        # kind=python 时为 .py 路径
   detach = false                        # true: spawn 后不 wait，立即退出
   reserved = false                      # true: 工具名与 my 保留字冲突时声明
   shadow = false                        # 预留自述字段；my 不检查/不提示系统命令同名
-  priority = 10                         # 同名冲突时高者胜出
+  priority = 10                         # 同名/别名冲突时高者胜出
+  simplify = true                       # false: 高危工具禁用前缀/别名/缩写，强制全名调用
   # mode = "shim"                       # 可选: shim | symlink | copy；缺省取全局 [shim].default_mode
 
   [bin.python]                          # 仅 kind=python 有效
@@ -257,7 +265,7 @@ cwd = "."                               # 相对项目根
 # 自由字段，my 不解释，供工具自己用
 ```
 
-`# auto-generated` 标记：由 `my sync` 自动生成的 my.toml 首行带此注释，`my edit` 时可提示。
+`# auto-generated` 标记：由 `my sync` 自动生成的 my.toml 首行带此注释，`my edit` 时可提示。生成模板会把自动推导的缩写直接写入 `[package].aliases`（受 `[resolve].auto_acronym` 控制），用户可自行修改；非法别名项静默忽略，不阻断项目解析。
 
 ### 3.4 `_meta/manifest.json`
 
@@ -307,6 +315,7 @@ cwd = "."                               # 相对项目根
 ```
 
 - `project` 相对 root；外部引用项目用 `external: true` + `external_path` 绝对路径。
+- 每个工具还可记录 `aliases`（归一化后的显式别名）、`aliases_auto`（my.toml 缺失 aliases 字段时为 true，按 `[resolve].auto_acronym` 动态推导）与 `simplify`（默认 true）。
 - `portable`: 外部引用时为 `false`（迁移后会断链，`my doctor` 标「不可迁移」）。
 - 同名冲突的落败项不放进 `tools`，放在可选的顶层 `shadowed` 列表中，并带 `shadowed_by` 指向胜出项；落败项不生成 shim，仍可用 `my run projects/<project>/<tool>` 直调。
 
@@ -403,7 +412,7 @@ runner 解析链（kind=python）：
 ```
 my sync                       # 扫描 projects/ → 更新 manifest → 重建 shims
 my init-root [--root <dir>] [--add-path] [--force]   # 首次初始化 root（§2.5）
-my list [-v] [--category X]   # 列出工具
+my list [-v] [--category X] [--names-only]   # 列出工具（--names-only 仅全名，供补全）
 my search <query>             # 搜索（name/keywords/category/description）
 my run <tool> [args...]       # 运行
 my which <tool>               # 打印真实 exe/脚本路径
@@ -418,25 +427,36 @@ my init-categories            # 重新生成/重置 _meta/categories.toml
 my doctor                     # 体检：PATH、断链、同名冲突、root 一致性、外部引用
 my contract [--write <dir>]   # 打印/导出 CONTRACT.md
 my backup [sub]               # 备份/适配子命令组（见 §11）
+my completion powershell      # 输出 PowerShell 全名补全脚本（cmd 不提供补全）
 my help / my version
 ```
 
-### 5.1 一级调用（`my tree` 等价 `my run tree`）
+### 5.1 一级调用（`my tree` 等价 `my run tree`）与输入简化
 
-解析顺序（`my.exe` 收到 `argv` 后）：
+`argv[1]` 逐级解析并 fallback；**每一级只要唯一命中就执行，多个命中时列出候选并退出非 0，不自动选择**：
 
 ```
-argv[1] 是保留子命令名  → 走 my 子命令
-argv[1] 是已注册工具名  → 等价 my run <argv[1]> <argv[2..]>
-argv[1] == "--"        → 强制 run：my -- list = my run list
-argv[1] 为空 / -h / --help → 打印帮助
-否则                    → 报错 + 提示 `my search <argv[1]>`
+argv[1] 精确匹配保留字        → 走 my 子命令（保留字必须全名，不参与前缀匹配）
+argv[1] == "--"              → 强制 run（my -- list 等价 my run list）
+argv[1] 精确匹配工具全名      → 直接执行，不输出额外提示（大小写不敏感）
+唯一前缀匹配（仅全英文工具且 simplify=true）→ 简化执行
+alias / 自动缩写精确匹配      → 简化执行
+都失败                       → 报错并提示 `my search <argv[1]>`
 ```
+
+- **全英文限制**：只有纯 ASCII 且含英文字母的工具名参与拆词、缩写、前缀匹配、手动别名；含中文等非 ASCII 字符的工具名只能全名调用。
+- **自动缩写**：按 `_`、`-`、空白、大写字母边界拆词，每词取首字母并转小写（`rs_docs` / `RustDocs` → `rd`，`rsdocs` → `r`）。单字母自动缩写只在唯一时生效；多个工具派生同一单字母或与手动别名冲突时 `my sync` 告警且该自动单字母不被自动选中，手动 `aliases` 仍生效。
+- **`[package].aliases`**：存在该字段时完全以文件内容为准（`aliases = []` 禁用自动推导）；字段缺失时才按 `[resolve].auto_acronym` 动态推导。非法项（空串、含空白/路径分隔符、保留字、`my`、`-` 开头、非字符串）静默忽略，不阻断解析。别名统一按小写匹配，manifest key 保留原样。
+- **冲突**：别名之间冲突由 `my sync` 告警，按 `priority`（同优先级按稳定项目路径顺序）胜出；别名不得占用任何工具全名。
+- **高危工具**：`[bin.behavior].simplify = false` 时禁用该工具的前缀与别名/缩写，只能用全名调用（或 `my run <全名>` / PATH 直调）。
+- **简化提示**：通过前缀 / 别名 / 缩写调用时，在 stdout 最上方输出一次 `→ <工具全名>`；全名调用、PATH 直调 `bin\<name>.exe`、`my run ...` 不输出。
+- **列表显示**：`my list` 在工具名后显示生效别名，如 `rs_docs (rd, doc)`（显式与动态自动推导的别名均计入）。
+- **PATH 直调与 `my run`**：`bin\<name>.exe` 与 `my run <tool>` 不参与简化或别名解析；`my list --names-only` 输出供补全使用的工具全名（排除保留字）。
 
 保留字集合：
 ```
 sync, init-root, list, search, run, which, path, build, add, remove, link,
-edit, init, init-categories, doctor, contract, backup, help, version,
+edit, init, init-categories, doctor, contract, backup, completion, help, version,
 -h, --help, -V, --version
 ```
 
@@ -450,12 +470,13 @@ edit, init, init-categories, doctor, contract, backup, help, version,
 
 ### 6.1 匹配规则
 
-对 `name / keywords / category(含祖先 id) / description` 做**大小写不敏感子串匹配**；多个词为 AND。`-` 前缀排除。
+对 `name / keywords / category(含祖先 id) / description` 做**大小写不敏感子串匹配**；多个词为 AND。`-` 前缀排除。`#xxx` 条件同时兼容「分类过滤」与「搜索文本匹配」：命中分类前缀（含祖先）**或**上述任意搜索字段包含 `xxx`（因此 `my #关键词` 可搜 `keywords`）。
 
 ```
 my search tree          # 命中 name 或 keywords 含 tree
 my search rust          # 命中 category 含 lang.rust 或 keywords 含 rust
 my search #lang.rust    # 精确按分类前缀过滤（Windows cmd 可用）
+my #music               # 分类或 keywords/name/category/description 命中 music
 my search mp3 -audio    # 含 mp3 且不含 audio
 ```
 
@@ -465,7 +486,7 @@ my search mp3 -audio    # 含 mp3 且不含 audio
 
 ### 6.3 `my #doc` 的说明
 
-Windows 优先：`cmd.exe` 中 `#` 非注释符，`my #doc` 可用。bash/zsh/PowerShell 中 `#` 是注释起始符，需加引号 `my "#doc"`。**主推 `my search doc`**，跨 shell 一致。CLI 解析器接受 `#` 开头的首个参数作为 search 查询（引号内传入时）。跨平台 shell 细节留待后续适配。
+Windows 优先：`cmd.exe` 中 `#` 非注释符，`my #doc` 可用。bash/zsh/PowerShell 中 `#` 是注释起始符，需加引号 `my "#doc"`。**主推 `my search doc`**，跨 shell 一致。CLI 解析器接受 `#` 开头的首个参数作为 search 查询（引号内传入时）；`#xxx` 与 `my search #xxx` 一样同时匹配分类前缀和 keywords/name/category/description 文本。跨平台 shell 细节留待后续适配。
 
 ## 7. Python 工具支持
 
@@ -507,7 +528,7 @@ Windows 优先：`cmd.exe` 中 `#` 非注释符，`my #doc` 可用。bash/zsh/Po
 ```
 有 my.toml        → 读它
 无 my.toml        → 探测（exe 优先，其次 .py）
-                    → 写一份 my.toml（首行 # auto-generated）
+                    → 写一份 my.toml（首行 # auto-generated；按 [resolve].auto_acronym 写入推导出的 aliases）
                     → 继续注册
 ```
 
@@ -517,7 +538,7 @@ Windows 优先：`cmd.exe` 中 `#` 非注释符，`my #doc` 可用。bash/zsh/Po
 - 都找不到 → 跳过，列出「未识别，请手写 my.toml」
 
 之后：
-1. 写 manifest.json + shim_cache/*。
+1. 写 manifest.json + shim_cache/*（记录 aliases / aliases_auto / simplify）；别名冲突按 `priority` 胜出并在 sync 输出告警（单字母自动缩写冲突不自动选中，同告警）。
 2. 为每个工具建硬链接（失败则 copy）`bin/<name>.exe`。
 3. 冲突检测：同名按 `priority` 胜出，落败者记 `shadowed_by`。
 4. copy 模式 + 邻接配置 → 告警并跳过。
@@ -550,6 +571,8 @@ name = "mytool"
 #   misc         杂项
 # category = "misc"
 keywords = []
+# aliases: 直接调用用的简写/别名（不参与搜索）；自动推导结果写入此处，可自由增删，[] 表示禁用
+aliases = ["mt"]
 description = ""
 
 [[bin]]
@@ -639,6 +662,14 @@ my backup wizard        # 交互式向导（同义: my backup config）
 - `my.exe` 自身升级：替换 `bin\my.exe` 后必须 `my sync` 重建 shim（硬链接已指向旧 inode）。
 - 体积：日常发布使用 `cargo build --release`（`Cargo.toml` 已启用 `opt-level="s"`、thin LTO、`panic="abort"`、strip）。shim 在 NTFS 同盘为硬链接，不重复占用磁盘空间（资源管理器仍显示与 `my.exe` 相同的逻辑大小）；只有不支持硬链接的文件系统才回退为副本。
 
+### 12.1 PowerShell 补全
+
+`my completion powershell` 输出 `Register-ArgumentCompleter -Native -CommandName my ...` 脚本（用法：`my completion powershell | Invoke-Expression`）：
+
+- 仅在 `my <Tab>` 的第一个参数位置补全工具**全名**（不含别名/缩写/保留字；也支持中文全名），后续工具参数位置不补全。
+- 候选来自 `my list --names-only`（读 manifest，逐行输出生效工具全名，排除保留字）。
+- cmd 不提供补全脚本/补全器。
+
 ## 13. CONTRACT.md（工具作者契约）
 
 ````markdown
@@ -700,6 +731,9 @@ PATH 直调:  tree …            → bin\tree.exe (shim) → 真身
 - 工具名**可以覆盖系统命令**（如 `tree`）；`my` 不阻止、不检查也不提示，
   `shadow` 仅作预留自述字段，是否填写由工具作者自定。
 - 工具名建议：全小写、无空格、ASCII；中文名可用但 PATH 直调在部分终端有坑。
+  - **只有全英文（纯 ASCII）工具名**参与 `my` 的一级简化调用（唯一前缀 / 自动缩写 / `[package].aliases`）；含中文等非 ASCII 字符的工具名只能全名调用。
+  - 高危工具（如批量删除）可在 `my.toml` 设 `[bin.behavior].simplify = false`，禁用前缀与别名，强制全名调用。
+- `[bin.behavior].simplify = false` 只影响 `my <输入>` 的简化解析；`bin\<tool>.exe` 与 `my run <全名>` 不受影响。
 
 ---
 
@@ -895,6 +929,10 @@ path = "mytool.exe"          # 相对项目根；kind=python 时为 .py
 [package]
 version = "0.1.0"
 category = "misc"            # 可选，须存在于 _meta/categories.toml
+# aliases 用于 `my <别名>` 直接调用（不参与搜索）；keywords 仍只用于搜索。
+# 省略 aliases 时，全英文名按 _ / - / 空格 / 大写边界自动推导缩写（受全局 [resolve].auto_acronym 控制）；
+# 显式写出 aliases 即完全以文件为准，[] 表示禁用自动推导（非法/冲突项静默忽略或告警，不阻断项目）。
+aliases = ["mt", "mytool-docs"]
 
 [bin.env]
 KEY = "value"
@@ -906,7 +944,8 @@ args_prefix = ["--flag"]
 detach = false               # GUI/常驻工具设 true
 reserved = false             # 工具名与 my 保留字冲突时标 true
 shadow = false               # 预留自述字段（my 不检查/不提示）
-priority = 10                # 同名冲突时高者胜出
+priority = 10                # 同名/别名冲突时高者胜出
+simplify = true              # 高危工具设 false：禁用前缀/别名/缩写，强制全名调用
 # mode = "shim"              # 可选: shim | symlink | copy；缺省取全局配置
 
 [bin.python]
@@ -921,7 +960,7 @@ cwd = "."
 # 自由字段，my 不解释
 ```
 
-**keywords** 支持 TOML 分行数组：
+**keywords** 支持 TOML 分行数组，并可用 `my #关键词` 快速搜索：
 
 ```toml
 keywords = [
@@ -932,6 +971,8 @@ keywords = [
 ]
 ```
 
+`my #xxx` 同时兼容分类过滤：`xxx` 可命中 `keywords / name / category / description` 文本，或按分类 id（含祖先）过滤。
+
 ---
 
 ## 9. 冲突与保留字
@@ -940,7 +981,7 @@ my 保留子命令集合：
 
 ```
 sync, init-root, list, search, run, which, path, build, add, remove, link,
-edit, init, init-categories, doctor, contract, backup, help, version,
+edit, init, init-categories, doctor, contract, backup, completion, help, version,
 -h, --help, -V, --version
 ```
 
@@ -951,6 +992,7 @@ edit, init, init-categories, doctor, contract, backup, help, version,
 - 工具名 = `my` → 禁止。
 - 多项目同名 → manifest 按 `priority`（默认 10）胜出；落败者仍可用
   `my run projects/x/<tool>` 全名调用。
+- `[package].aliases` 冲突 → `my sync` 告警，仍按 `priority` 高者生效；别名只用于 `my <别名>` 直接调用，PATH 直调 shim 不参与简化/别名。
 
 ---
 
@@ -1024,7 +1066,8 @@ path = "noteapp.exe"
 - [ ] 工具名若 ∈ my 保留字，已标 `reserved = true` 并接受 `my run` 调用
 - [ ] 工具名若与系统命令同名，可按需标 `shadow = true`（my 不强制检查）
 - [ ] `my.toml` 的 `category`（若填）存在于 `categories.toml`
-- [ ] `keywords` 填了便于搜索的词（中英混合）
+- [ ] `keywords` 填了便于搜索的词（中英混合）；需要 `my <别名>` 简化调用时按需填 `aliases`
+- [ ] 高危工具已设 `[bin.behavior].simplify = false`（只允许全名调用）
 - [ ] detach 工具：日志落盘、不依赖终端、stdio 不用于输出
 - [ ] Python 工具：入口从任意 cwd 可导入自身资源；runner 设好
 - [ ] 同目录配置（.json/.ini/.dll）放在 exe 旁，**未**用 copy 模式暴露
@@ -1044,7 +1087,8 @@ path = "noteapp.exe"
 - shim：只读 `shim_cache/<name>`，不解析 manifest.json。
 - `my sync`：walkdir `projects/*/` → 探测/读 my.toml → 写 manifest + shim_cache → 建硬链接 → 冲突检测 → 校验 `bin/my.exe`。
 - `my add`：默认外部引用写 `external_path`；`--copy` 复制 exe 到 `projects/<name>/` 并提示配置依赖。
-- `my init`：探测当前目录，写内嵌类纲注释的 my.toml。
+- `my init`：探测当前目录，写内嵌类纲注释的 my.toml（含自动推导 aliases）。
+- 输入简化：`resolve.rs` 负责全英文拆词/缩写推导、别名归一化、冲突消解（priority）与 `argv[1]` 逐级 fallback；`completion.rs` 输出 PowerShell 补全脚本。
 - `my backup path`：Windows 读/写 `HKCU\Environment\Path`（`winreg` crate）。
 - `my backup relocate`：重写 config 绝对路径 + 更新 root_hash + 重建 shim。
 - 数值：`my list` ~3ms；shim 调用 ~5–8ms；`my sync` 100 项目 ~100ms。
@@ -1054,6 +1098,9 @@ path = "noteapp.exe"
 - 工具名与 `my` 冲突：保留 `my`，工具改名或拒绝。
 - 多项目同名 exe：`priority` 高者胜；低者仍可 `my run projects/x/tool`。
 - 工具名 ∈ 保留字：`my <tool>` 走 my 子命令；`my run <tool>` 或 `bin\<tool>.exe` 直调。
+- 输入简化冲突：前缀多个工具命中 → 列候选并退出非 0；别名冲突按 `priority` 胜出并由 `my sync` 告警；单字母自动缩写只在唯一时生效。
+- 含中文/非 ASCII 工具名：只能全名调用（不拆词、不缩写、不前缀、不别名）。
+- 高危工具：`[bin.behavior].simplify = false` 时前缀/别名/缩写全部失效。
 - 外部引用项目源路径失效：`my doctor` 报错，`my run` 提示「外部路径不存在，请重新 add 或改 copy」。
 - `my.exe` 被工具覆盖：`my sync` 校验 `bin/my.exe` 存在且哈希未变。
 - Unicode 路径：全链路 UTF-8；`walkdir` 处理 `\\?\` 长路径前缀；非 ASCII 路径在 relocate 时 warning。

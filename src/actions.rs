@@ -26,7 +26,7 @@ pub struct InitProjectOutcome {
 }
 
 /// `my init`：在当前目录探测并生成 my.toml。
-pub fn init_project(dir: &Path, force: bool) -> Result<InitProjectOutcome> {
+pub fn init_project(dir: &Path, force: bool, auto_acronym: bool) -> Result<InitProjectOutcome> {
     let path = dir.join("my.toml");
     if path.exists() && !force {
         bail!("{} 已存在；如需覆盖请加 --force", path.display());
@@ -48,9 +48,9 @@ pub fn init_project(dir: &Path, force: bool) -> Result<InitProjectOutcome> {
         }
     };
     let text = if probed {
-        render_my_toml(&name, &kind, &target, false)
+        render_my_toml(&name, &kind, &target, false, auto_acronym)
     } else {
-        render_empty_toml(&name)
+        render_empty_toml(&name, auto_acronym)
     };
     if name.eq_ignore_ascii_case("my") {
         bail!("工具/项目名不可为 \"my\"，请改名目录或目标可执行文件后再运行 `my init`");
@@ -110,6 +110,7 @@ fn external_entry_for_bin(
     }
     let abs = fs::canonicalize(&target).unwrap_or(target);
     let abs_display = display_path(&abs);
+    let (aliases, aliases_auto) = crate::resolve::aliases_from_package(&project.package);
     Ok(ToolEntry {
         name: bin.name.clone(),
         project: None,
@@ -122,10 +123,13 @@ fn external_entry_for_bin(
         shim_mode: mode,
         category: project.package.category.clone(),
         keywords: project.package.keywords.clone(),
+        aliases,
+        aliases_auto,
         description: project.package.description.clone(),
         detach: bin.behavior.detach,
         reserved: bin.behavior.reserved,
         priority: bin.behavior.priority,
+        simplify: bin.behavior.simplify,
         shadow: bin.behavior.shadow,
         shadowed_by: None,
     })

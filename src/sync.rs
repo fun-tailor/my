@@ -93,7 +93,13 @@ fn project_candidates(
                     ));
                     return Vec::new();
                 }
-                let text = render_my_toml(&probe.name, &probe.kind, &probe.rel_path, true);
+                let text = render_my_toml(
+                    &probe.name,
+                    &probe.kind,
+                    &probe.rel_path,
+                    true,
+                    cfg.resolve.auto_acronym,
+                );
                 if let Err(e) = write_text(&toml_path, &text) {
                     report.errors.push(format!(
                         "项目 {}：写入自动生成 my.toml 失败: {e:#}",
@@ -190,6 +196,7 @@ fn project_candidates(
                 .push(format!("工具 {} 的目标不在 root 下，已跳过", bin.name));
             continue;
         };
+        let (aliases, aliases_auto) = crate::resolve::aliases_from_package(&project.package);
         out.push(ToolEntry {
             name: bin.name.clone(),
             project: Some(project_rel.clone()),
@@ -202,10 +209,13 @@ fn project_candidates(
             shim_mode: mode,
             category: project.package.category.clone(),
             keywords: project.package.keywords.clone(),
+            aliases,
+            aliases_auto,
             description: project.package.description.clone(),
             detach: bin.behavior.detach,
             reserved: bin.behavior.reserved,
             priority: bin.behavior.priority,
+            simplify: bin.behavior.simplify,
             shadow: bin.behavior.shadow,
             shadowed_by: None,
         });
@@ -535,6 +545,8 @@ pub fn sync(
         tools,
         shadowed,
     };
+    let alias_res = crate::resolve::resolve_aliases(manifest.tools.values(), cfg);
+    report.warnings.extend(alias_res.warnings);
     manifest.save(&root.manifest_path())?;
 
     // shim_cache
@@ -619,10 +631,13 @@ mod tests {
             shim_mode: mode.into(),
             category: None,
             keywords: vec![],
+            aliases: vec![],
+            aliases_auto: true,
             description: String::new(),
             detach: false,
             reserved: false,
             priority,
+            simplify: true,
             shadow: false,
             shadowed_by: None,
         }

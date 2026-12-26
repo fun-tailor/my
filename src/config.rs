@@ -6,7 +6,7 @@ use std::path::Path;
 
 pub const VALID_MODES: [&str; 3] = ["shim", "symlink", "copy"];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub root: RootConfig,
@@ -16,6 +16,8 @@ pub struct Config {
     pub shim: ShimConfig,
     #[serde(default)]
     pub behavior: BehaviorConfig,
+    #[serde(default)]
+    pub resolve: ResolveConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -80,6 +82,24 @@ fn default_timeout() -> u64 {
     30_000
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// `[resolve]`：调用简化解析配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveConfig {
+    /// 工具 my.toml 未写 `aliases` 字段时，是否从全英文工具名自动推导缩写。
+    #[serde(default = "default_true")]
+    pub auto_acronym: bool,
+}
+
+impl Default for ResolveConfig {
+    fn default() -> Self {
+        Self { auto_acronym: true }
+    }
+}
+
 impl Config {
     pub fn fresh(root: &Root) -> Self {
         Self {
@@ -90,6 +110,7 @@ impl Config {
             python: PythonConfig::default(),
             shim: ShimConfig::default(),
             behavior: BehaviorConfig::default(),
+            resolve: ResolveConfig::default(),
         }
     }
 
@@ -209,6 +230,14 @@ mod tests {
         assert_eq!(parsed.root.root_hash, root.hash());
         assert_eq!(parsed.shim.default_mode, "shim");
         assert_eq!(parsed.python.runner, "auto");
+        assert!(parsed.resolve.auto_acronym);
+        let old: Config = toml::from_str(&format!(
+            "[root]\nroot = \"{}\"\nroot_hash = \"{}\"\n",
+            root.display(),
+            root.hash()
+        ))
+        .unwrap();
+        assert!(old.resolve.auto_acronym, "旧配置缺少 [resolve] 默认开启");
     }
 
     #[test]

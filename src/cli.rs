@@ -6,6 +6,7 @@ use crate::backup::{
     run_checks, wizard,
 };
 use crate::categories::Categories;
+use crate::completion;
 use crate::config::Config;
 use crate::contract::{contract_text, write_contract_to_dir};
 use crate::exec::{execute, execute_registered, launch_from_project_file};
@@ -13,7 +14,8 @@ use crate::init_root::{run_init_root, InitRootOptions};
 use crate::manifest::Manifest;
 use crate::path_env::RegistryPathStore;
 use crate::project::is_reserved;
-use crate::query::{print_list, print_search};
+use crate::query::{print_list_with_cfg, print_search};
+use crate::resolve::{resolve_tool, ResolveOutcome, ResolveSource};
 use crate::root::{infer_root_from_exe, Root};
 use crate::sync::{sync, SyncReport};
 use crate::util::{display_path, native_display};
@@ -163,6 +165,8 @@ pub enum Cmd {
     Contract(ContractArgs),
     /// 备份/迁移：path / relocate / check / wizard
     Backup(BackupArgs),
+    /// 输出 shell 补全脚本（当前仅 PowerShell；仅补全工具全名，cmd 不提供补全）
+    Completion(CompletionArgs),
     /// 显示帮助
     Help { topic: Option<String> },
     /// 显示版本
@@ -190,6 +194,9 @@ pub struct ListArgs {
     /// 按分类过滤（包含子类，如 lang 命中 lang.rust）
     #[arg(long, value_name = "CATEGORY")]
     pub category: Option<String>,
+    /// 仅逐行输出工具全名（供 PowerShell 补全等脚本使用；不含保留字）
+    #[arg(long)]
+    pub names_only: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -232,6 +239,18 @@ pub struct LinkArgs {
     pub name: String,
     #[arg(long, value_name = "MODE")]
     pub mode: String,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct CompletionArgs {
+    #[command(subcommand)]
+    pub shell: CompletionShell,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum CompletionShell {
+    /// 输出 PowerShell 补全脚本（仅补全工具全名；cmd 不提供补全）
+    Powershell,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -570,7 +589,11 @@ fn dispatch(cli: Cli, root: &Root, cfg: &Config) -> Result<i32> {
         }
         Cmd::List(a) => {
             let manifest = Manifest::load_or_empty(&root.manifest_path())?;
-            print_list(&manifest, a.category.as_deref(), a.verbose, &mut out)?;
+            if a.names_only {
+                completion::print_names(&manifest, &mut out)?;
+            } else {
+                print_list_with_cfg(&manifest, cfg, a.category.as_deref(), a.verbose, &mut out)?;
+            }
             Ok(0)
         }
         Cmd::Search(a) => {
@@ -667,7 +690,7 @@ fn dispatch(cli: Cli, root: &Root, cfg: &Config) -> Result<i32> {
         }
         Cmd::Init(a) => {
             let cwd = std::env::current_dir()?;
-            let o = init_project(&cwd, a.force)?;
+            let o = init_project(&cwd, a.force, cfg.resolve.auto_acronym)?;
             writeln!(out, "✓ 已生成 {}", o.path.display())?;
             if o.probed {
                 writeln!(
@@ -718,6 +741,12 @@ fn dispatch(cli: Cli, root: &Root, cfg: &Config) -> Result<i32> {
                     out.flush()?;
                 }
             }
+            Ok(0)
+        }
+        Cmd::Completion(a) => {
+            let CompletionShell::Powershell = a.shell;
+            out.write_all(completion::powershell_script().as_bytes())?;
+            out.flush()?;
             Ok(0)
         }
         Cmd::Backup(a) => dispatch_backup(root, cfg, &a, &mut out),
@@ -919,22 +948,39 @@ fn run_my(exe: &Path, args: Vec<OsString>) -> i32 {
         }
     }
 
-    // 7. 一级调用：`my <tool> ...`
+    // 7. 一级调用：`my <tool> ...`（精确全名 → 唯一前缀 → alias/自动缩写）
     if !first.starts_with('-') && !is_reserved(&first) {
         let manifest = match Manifest::load_or_empty(&root.manifest_path()) {
             Ok(m) => m,
             Err(e) => return output_err(e),
         };
-        if find_active(&manifest, &first).is_some() {
-            let call_args: Vec<OsString> = args.iter().skip(2).cloned().collect();
-            return match run_tool_by_name(&root, &cfg, &manifest, &first, &call_args) {
-                Ok(code) => code,
-                Err(e) => output_err(e),
-            };
+        match resolve_tool(&manifest, &cfg, &first) {
+            ResolveOutcome::Resolved { name, source } => {
+                let call_args: Vec<OsString> = args.iter().skip(2).cloned().collect();
+                // 简化调用（前缀/别名/缩写）在工具输出最上方打印一次工具全名；全名调用不打印。
+                if source != ResolveSource::Exact {
+                    println!("→ {name}");
+                    let _ = io::stdout().flush();
+                }
+                return match run_tool_by_name(&root, &cfg, &manifest, &name, &call_args) {
+                    Ok(code) => code,
+                    Err(e) => output_err(e),
+                };
+            }
+            ResolveOutcome::Ambiguous { candidates } => {
+                eprintln!(
+                    "输入 {first} 匹配多个工具，未执行：{}",
+                    candidates.join(", ")
+                );
+                eprintln!("请使用完整名称，或用 `my search {first}` 查看。");
+                return 1;
+            }
+            ResolveOutcome::NotFound => {
+                eprintln!("未知命令或工具: {first}");
+                eprintln!("提示: 试试 `my search {first}` 或 `my help`");
+                return 1;
+            }
         }
-        eprintln!("未知命令或工具: {first}");
-        eprintln!("提示: 试试 `my search {first}` 或 `my help`");
-        return 1;
     }
 
     // 8. 普通子命令走 clap

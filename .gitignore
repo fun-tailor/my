@@ -27,6 +27,10 @@ dist/
 # rust
 /target
 
-#temporary
+#项目
+*.md
+!SPEC.md
+!CONTRACT.md
+!README.md
+
 tools/
-教训.md

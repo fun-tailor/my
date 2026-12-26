@@ -29,6 +29,10 @@ fn default_priority() -> u32 {
     10
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for Manifest {
     fn default() -> Self {
         Self {
@@ -63,6 +67,12 @@ pub struct ToolEntry {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<String>,
+    /// 显式别名（my.toml [package].aliases 归一化后的结果）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// true 表示 my.toml 未写 aliases 字段，按 [resolve].auto_acronym 动态推导缩写。
+    #[serde(default = "default_true")]
+    pub aliases_auto: bool,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -71,6 +81,9 @@ pub struct ToolEntry {
     pub reserved: bool,
     #[serde(default = "default_priority")]
     pub priority: u32,
+    /// false: 高危工具禁用前缀/别名简化，只能全名调用。
+    #[serde(default = "default_true")]
+    pub simplify: bool,
     #[serde(default)]
     pub shadow: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,10 +253,13 @@ mod tests {
             shim_mode: "shim".into(),
             category: None,
             keywords: vec![],
+            aliases: vec![],
+            aliases_auto: true,
             description: String::new(),
             detach: false,
             reserved: false,
             priority: 1,
+            simplify: true,
             shadow: false,
             shadowed_by: None,
         };

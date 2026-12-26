@@ -1,11 +1,15 @@
 use crate::categories::Categories;
+use crate::config::Config;
 use crate::manifest::{Manifest, ToolEntry};
+use crate::resolve::resolve_aliases;
+use std::collections::BTreeMap;
 use std::io::Write;
 
 #[derive(Debug, Default, Clone)]
 pub struct Query {
     pub terms: Vec<String>,
     pub excludes: Vec<String>,
+    /// `#xxx` 条件：既按分类（含祖先）过滤，也按 name/keywords/category/description 文本匹配。
     pub categories: Vec<String>,
 }
 
@@ -57,13 +61,13 @@ fn searchable_texts(entry: &ToolEntry, cats: &Categories) -> Vec<String> {
 }
 
 pub fn entry_matches(entry: &ToolEntry, cats: &Categories, q: &Query) -> bool {
-    // 分类约束：每个 # 条件都必须命中（支持祖先过滤）。
+    let texts = searchable_texts(entry, cats);
+    // `#xxx` 约束：命中分类（含祖先过滤）或搜索结果文本（keywords/name/category/description）。
     for c in &q.categories {
-        if !category_matches(entry, c) {
+        if !category_matches(entry, c) && !texts.iter().any(|t| t.contains(c)) {
             return false;
         }
     }
-    let texts = searchable_texts(entry, cats);
     for term in &q.terms {
         if !texts.iter().any(|t| t.contains(term)) {
             return false;
@@ -81,7 +85,23 @@ fn target_display(entry: &ToolEntry) -> String {
     entry.target_path().unwrap_or("-").to_string()
 }
 
-pub fn print_entries<'a, I>(entries: I, verbose: bool, out: &mut dyn Write) -> std::io::Result<()>
+fn display_name(entry: &ToolEntry, aliases: Option<&BTreeMap<String, Vec<String>>>) -> String {
+    if let Some(map) = aliases {
+        if let Some(list) = map.get(&entry.name.to_lowercase()) {
+            if !list.is_empty() {
+                return format!("{} ({})", entry.name, list.join(", "));
+            }
+        }
+    }
+    entry.name.clone()
+}
+
+fn print_entries_impl<'a, I>(
+    entries: I,
+    aliases: Option<&BTreeMap<String, Vec<String>>>,
+    verbose: bool,
+    out: &mut dyn Write,
+) -> std::io::Result<()>
 where
     I: IntoIterator<Item = &'a ToolEntry>,
 {
@@ -89,15 +109,19 @@ where
     if entries.is_empty() {
         return Ok(());
     }
-    let name_w = entries
+    let shown: Vec<(String, &ToolEntry)> = entries
         .iter()
-        .map(|e| e.name.chars().count())
+        .map(|e| (display_name(e, aliases), *e))
+        .collect();
+    let name_w = shown
+        .iter()
+        .map(|(n, _)| n.chars().count())
         .max()
         .unwrap_or(4)
         .max(4);
-    let cat_w = entries
+    let cat_w = shown
         .iter()
-        .map(|e| e.category.as_deref().unwrap_or("-").chars().count())
+        .map(|(_, e)| e.category.as_deref().unwrap_or("-").chars().count())
         .max()
         .unwrap_or(8)
         .max(8);
@@ -107,13 +131,9 @@ where
         "{:<name_w$}  {:<cat_w$}  DESCRIPTION",
         "NAME", "CATEGORY"
     )?;
-    for e in entries {
+    for (name, e) in &shown {
         let cat = e.category.as_deref().unwrap_or("-");
-        writeln!(
-            out,
-            "{:<name_w$}  {:<cat_w$}  {}",
-            e.name, cat, e.description
-        )?;
+        writeln!(out, "{:<name_w$}  {:<cat_w$}  {}", name, cat, e.description)?;
         if verbose {
             writeln!(
                 out,
@@ -132,12 +152,30 @@ where
     Ok(())
 }
 
+pub fn print_entries<'a, I>(entries: I, verbose: bool, out: &mut dyn Write) -> std::io::Result<()>
+where
+    I: IntoIterator<Item = &'a ToolEntry>,
+{
+    print_entries_impl(entries, None, verbose, out)
+}
+
 pub fn print_list(
     manifest: &Manifest,
     category: Option<&str>,
     verbose: bool,
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
+    print_list_with_cfg(manifest, &Config::default(), category, verbose, out)
+}
+
+pub fn print_list_with_cfg(
+    manifest: &Manifest,
+    cfg: &Config,
+    category: Option<&str>,
+    verbose: bool,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    let alias_res = resolve_aliases(manifest.tools.values(), cfg);
     let entries: Vec<&ToolEntry> = manifest
         .tools
         .values()
@@ -150,7 +188,7 @@ pub fn print_list(
         writeln!(out, "（没有工具）")?;
         return Ok(());
     }
-    print_entries(entries, verbose, out)
+    print_entries_impl(entries, Some(&alias_res.aliases_for), verbose, out)
 }
 
 pub fn print_search(
@@ -190,10 +228,13 @@ mod tests {
             shim_mode: "shim".into(),
             category: cat.map(|s| s.into()),
             keywords: kw.iter().map(|s| s.to_string()).collect(),
+            aliases: vec![],
+            aliases_auto: false,
             description: desc.into(),
             detach: false,
             reserved: false,
             priority: 10,
+            simplify: true,
             shadow: false,
             shadowed_by: None,
         }
@@ -229,6 +270,24 @@ mod tests {
     }
 
     #[test]
+    fn hash_query_matches_keywords_and_description_too() {
+        let cats = Categories::default();
+        let tree = make("tree", Some("misc"), &["dir", "目录"], "增强版 tree");
+        let audio = make("mp3tag", Some("media.audio"), &["mp3", "music"], "音乐标签");
+        let q = parse_query(&["#music".into()]);
+        assert!(entry_matches(&audio, &cats, &q));
+        assert!(!entry_matches(&tree, &cats, &q));
+        let q = parse_query(&["#目录".into()]);
+        assert!(entry_matches(&tree, &cats, &q));
+        assert!(!entry_matches(&audio, &cats, &q));
+        let q = parse_query(&["#tag".into()]);
+        assert!(entry_matches(&audio, &cats, &q), "name 子串也可被 # 命中");
+        // 仍兼容分类前缀：media 命中 media.audio 下的工具。
+        let q = parse_query(&["#media".into()]);
+        assert!(entry_matches(&audio, &cats, &q));
+    }
+
+    #[test]
     fn search_only_uses_documented_fields() {
         let cats = Categories::default();
         let tree = make("tree", Some("misc"), &["dir", "目录"], "增强版 tree");
@@ -250,5 +309,18 @@ mod tests {
         let s = String::from_utf8(buf).unwrap();
         assert!(s.contains("a"));
         assert!(!s.contains("b"));
+    }
+
+    #[test]
+    fn list_shows_effective_aliases() {
+        let mut m = Manifest::empty();
+        let mut e = make("rs_docs", Some("doc"), &[], "Rust docs");
+        e.aliases = vec!["rd".into(), "doc".into()];
+        e.aliases_auto = false;
+        m.tools.insert("rs_docs".into(), e);
+        let mut buf = Vec::new();
+        print_list(&m, None, false, &mut buf).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        assert!(s.contains("rs_docs (rd, doc)"), "{s}");
     }
 }

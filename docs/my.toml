@@ -1,0 +1,49 @@
+## 项目 `my.toml`（完整 schema）
+
+[package]
+name = "tree"
+version = "0.1.0"
+description = "增强版 tree：彩色、按大小排序、忽略规则"
+# category 可选，引用 categories.toml 的 id，可含点
+category = "misc"
+# keywords 搜索用（也可被 my #关键词 命中）
+keywords = [
+  "tree",
+  "dir",
+  "目录",
+  "树",
+]
+# aliases 直接调用用（不参与搜索）；可自由修改，[] 表示禁用自动推导。
+# 省略该字段时按 config.toml [resolve].auto_acronym 动态推导；非全英文工具名不支持简化/别名。
+aliases = ["t"]
+
+[[bin]]
+name = "tree"
+kind = "exe"                            # exe | python
+path = "target/release/tree.exe"        # kind=python 时为 .py 路径
+
+  # 可选：包装能力（仅 shim 模式生效）
+  [bin.env]                             # 注入环境变量
+  MY_TREE_COLOR = "auto"
+
+  [bin.args_prefix]                     # 固定前置参数（可选）
+  # args_prefix = ["--color=auto"]
+
+  [bin.behavior]
+  detach = false                        # true: spawn 后不 wait，立即退出
+  reserved = false                      # true: 工具名与 my 保留字冲突时声明
+  shadow = false                        # 预留自述字段；my 不检查/不提示系统命令同名
+  priority = 10                         # 同名/别名冲突时高者胜出
+  simplify = true                       # false: 高危工具禁用前缀/别名/缩写，强制全名调用
+  # mode = "shim"                       # 可选: shim | symlink | copy；缺省取全局 [shim].default_mode
+
+  [bin.python]                          # 仅 kind=python 有效
+  runner = "auto"                       # auto | uv | python | python3 | 绝对路径
+  entry = "main"                        # 可选：调用 module.main()
+
+[build]
+cmd = "cargo build --release"           # my build tree 触发
+cwd = "."                               # 相对项目根
+
+[extra]
+# 自由字段，my 不解释，供工具自己用
